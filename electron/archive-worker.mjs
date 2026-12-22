@@ -7,6 +7,9 @@ import {inside} from './util.mjs'
 import {inspectPackEntries} from './packs.mjs'
 import {rarError} from './rar-reader.mjs'
 import {gameFiles} from './directory-import.mjs'
+import {parseManifest} from './curseforge-manifest.mjs'
+
+const manifestPath=/^(?:[^/]+\/)?manifest\.json$/i
 
 const limit=2*1024**3
 function json(entry){
@@ -18,6 +21,17 @@ function inspect(zip){
     const {index,loader,loaderVersion}=inspectPackEntries(zip)
     return {type:'mrpack',name:index.name,version:index.dependencies.minecraft,loader,loaderVersion,index}
   }
+  const manifests=zip.getEntries().filter(e=>!e.isDirectory && manifestPath.test(e.entryName))
+  const root=manifests.find(e=>!e.entryName.includes('/'))
+  let curse
+  for(const entry of root?[root]:manifests){
+    let data
+    try{data=json(entry)}catch{if(entry===root)throw Error('CurseForge 的 manifest.json 无法解析，请检查压缩包是否完整');continue}
+    if(!data?.manifestType && !data?.minecraft && !data?.files)continue
+    if(curse)throw Error('压缩包包含多个 CurseForge 清单，请分别导入')
+    curse=parseManifest(data,entry.entryName.slice(0,-'manifest.json'.length))
+  }
+  if(curse)return curse
   const profiles=new Map()
   for(const entry of zip.getEntries()){
     const match=entry.entryName.match(/^(.*?)(?:versions)\/([^/]+)\/([^/]+)\.json$/)
@@ -55,8 +69,7 @@ function inspect(zip){
     const isolated=zip.getEntries().some(e=>e.entryName.startsWith(isolatedPrefix) && gameFiles.some(f=>e.entryName===isolatedPrefix+f || e.entryName.startsWith(isolatedPrefix+f+'/')))
     return {type:'tree',name:selected.id,version,loader,loaderVersion,prefix:isolated?isolatedPrefix:selected.prefix}
   }
-  if(zip.getEntries().some(e=>/(^|\/)manifest\.json$/.test(e.entryName)))throw Error('此压缩包是 CurseForge 清单包；目前请使用完整游戏目录 ZIP / RAR 或 Modrinth 整合包')
-  throw Error('请选择 Modrinth .mrpack，或含 versions/版本/版本.json 的 Minecraft ZIP / RAR')
+  throw Error('请选择 CurseForge 清单包、Modrinth .mrpack 或含 versions/版本/版本.json 的 Minecraft ZIP / RAR')
 }
 async function run(){
   const info=await fs.stat(workerData.file)
@@ -79,7 +92,7 @@ async function run(){
     total+=entry.header.size
     if(total>limit || entry.header.size>256*1024**2)throw Error('解压内容超过 2 GiB 或单个文件超过 256 MiB')
   }
-  const metadata=entries.filter(e=>!e.isDirectory && (e.entryName==='modrinth.index.json' || /(?:^|\/)versions\/([^/]+)\/\1\.json$/.test(e.entryName)))
+  const metadata=entries.filter(e=>!e.isDirectory && (manifestPath.test(e.entryName) || e.entryName==='modrinth.index.json' || /(?:^|\/)versions\/([^/]+)\/\1\.json$/.test(e.entryName)))
   if(metadata.some(e=>e.header.size>4*1024**2) || metadata.reduce((n,e)=>n+e.header.size,0)>16*1024**2)throw Error('整合包配置过大')
   zip.loadMetadata?.(metadata)
   const pack={...inspect(zip),digest}
@@ -91,6 +104,7 @@ async function run(){
     for(const entry of entries){
       if(entry.isDirectory || !entry.entryName.startsWith(prefix))continue
       const relative=entry.entryName.slice(prefix.length)
+      if(pack.type==='curseforge' && /^(?:(?:versions|libraries|assets|runtime|natives|imports|logs|crash-reports)(?:\/|$)|(?:launcher[^/]*|ai-settings|accounts)\.json$|[^/]+\.(?:jar|exe|cmd|bat|ps1|dll)$)/i.test(relative))continue
       if(pack.type==='tree' && !gameFiles.some(f=>relative===f || relative.startsWith(f+'/')))continue
       if(relative)targets.set(relative.toLowerCase(),{entry,relative})
     }

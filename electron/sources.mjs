@@ -1,4 +1,5 @@
 import {requireHTTPS} from './util.mjs'
+import {userAgent} from './version.mjs'
 export const MIRROR='https://bmclapi2.bangbang93.com'
 let preferences=()=>({}), transport=(...args)=>globalThis.fetch(...args)
 const failures=new Map()
@@ -32,7 +33,7 @@ export async function sourceText(url,signal,parse=x=>x){
   signal?.throwIfAborted()
   let response
   try{
-   response=await networkFetch(candidate,{headers:{'User-Agent':'ChenMengLauncher/0.1.0'},signal:signal?AbortSignal.any([signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000)})
+   response=await networkFetch(candidate,{headers:{'User-Agent':userAgent},signal:signal?AbortSignal.any([signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000)})
    if(!response.ok)throw Error('HTTP '+response.status)
    return parse(await response.text())
   }catch(e){

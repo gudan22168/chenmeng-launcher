@@ -3,6 +3,7 @@ import {promises as fs} from 'node:fs'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {downloadURL,safeTarget} from './content.mjs'
+import {installCurseFiles} from './curseforge.mjs'
 
 function work(data,{signal,progress=()=>{}}={}){
   return new Promise((resolve,reject)=>{
@@ -28,17 +29,17 @@ export function inspectArchive(file,options){
   return work({action:'inspect',file},options)
 }
 export function extractArchive(file,pack,target,options){return work({action:'extract',file,digest:pack.digest,target},options)}
-export async function importArchive(store,file,pack,task,includeOptional=false){
+export async function importArchive(store,file,pack,task,includeOptional=false,options={}){
   const stage=path.join(store.root,'imports',randomUUID()),previous=store.data.selectedId
   let instance
   await fs.mkdir(stage,{recursive:true})
   try{
-    task.progress(0,'后台解压整合包')
-    const files=pack.type==='mrpack'?pack.index.files.filter(f=>f.env?.client!=='unsupported' && (includeOptional || f.env?.client!=='optional')):[]
+    task.progress(0,'准备整合包')
+    let files=pack.type==='mrpack'?pack.index.files.filter(f=>f.env?.client!=='unsupported' && (includeOptional || f.env?.client!=='optional')):[]
     for(let n=0;n<files.length;n++){
       task.signal.throwIfAborted()
       const file=files[n]
-      task.progress(80+n/Math.max(1,files.length)*15,'下载整合包文件 '+(n+1)+' / '+files.length)
+      task.progress(n/files.length*75,'下载整合包文件 '+(n+1)+' / '+files.length)
       let error
       for(const url of file.downloads){
         try{await task.download(downloadURL(url),await safeTarget(stage,file.path),{...file.hashes,size:file.fileSize});error=null;break}catch(e){error=e;task.signal.throwIfAborted()}
@@ -46,8 +47,15 @@ export async function importArchive(store,file,pack,task,includeOptional=false){
       if(error)throw error
     }
     task.signal.throwIfAborted()
-    await extractArchive(file,pack,stage,task)
+    const start=files.length?75:0,end=pack.type==='curseforge'?10:95
+    task.progress(start,'后台解压整合包')
+    await extractArchive(file,pack,stage,{signal:task.signal,progress:(p,label)=>task.progress(start+(end-start)*p/80,label)})
+    if(pack.type==='curseforge'){
+      const selected=pack.files.filter(f=>f.required||includeOptional)
+      files=await installCurseFiles(store,stage,selected,task,options)
+    }
     task.signal.throwIfAborted()
+    task.progress(96,'写入独立实例目录')
     instance=store.create({name:pack.name,version:pack.version,loader:pack.loader,loaderVersion:pack.loaderVersion,isolated:true})
     await fs.cp(stage,store.directory(instance.id),{recursive:true,force:true})
     task.signal.throwIfAborted()

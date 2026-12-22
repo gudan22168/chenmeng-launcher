@@ -7,7 +7,9 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { exists, hashFile, requireHTTPS } from './util.mjs'
 
-export const USER_AGENT = 'ChenMengLauncher/0.1.0 (desktop Minecraft launcher)'
+import {userAgent as USER_AGENT} from './version.mjs'
+import {diagnose} from './diagnostics-core.mjs'
+export {USER_AGENT}
 export async function getJSON(url, signal) { return sourceText(url,signal,JSON.parse) }
 
 export class Downloads {
@@ -32,6 +34,7 @@ export class Downloads {
         job.status = 'running'
         let last = 0, sampleTime = Date.now(), sampleBytes = job.transferred
         const context = {
+          jobId: job.id,
           signal: job.controller.signal,
           connection: message => { job.source=message; this.publish() },
           progress: (percent, stage) => { job.percent = Math.max(0, Math.min(100, percent)); job.stage = stage; this.publish() },
@@ -54,7 +57,11 @@ export class Downloads {
           job.status = 'completed'; job.percent = 100
         } catch (error) {
           if (job.controller.signal.aborted) job.status = job.pauseRequested ? 'paused' : 'cancelled'
-          else { job.status = 'failed'; job.error = error.message || String(error) }
+          else {
+            job.status = 'failed'; job.error = error.message || String(error)
+            job.advice = diagnose(job.error)[0]?.hint
+            if(error.manualFiles)job.manualFiles=error.manualFiles
+          }
         }
         job.pauseRequested = false
         job.speed = 0
@@ -68,7 +75,7 @@ export class Downloads {
     if (!job) throw new Error('任务不存在 / Task not found')
     if (action === 'pause' && job.status === 'running') { job.pauseRequested = true; job.controller.abort(); job.status = 'cancelling' }
     if (action === 'pause' && job.status === 'queued') job.status = 'paused'
-    if (action === 'resume' && ['paused', 'failed'].includes(job.status)) { job.status = 'queued'; job.error = '' }
+    if (action === 'resume' && ['paused', 'failed'].includes(job.status)) { job.status = 'queued'; job.error = ''; delete job.advice; delete job.manualFiles }
     if (action === 'cancel' && ['running', 'cancelling'].includes(job.status)) { job.pauseRequested = false; job.controller.abort(); job.status = 'cancelling' }
     else if (action === 'cancel' && ['paused', 'queued', 'failed'].includes(job.status)) job.status = 'cancelled'
     this.publish(); this.pump()
@@ -102,7 +109,8 @@ export class Downloads {
       try {
         context.signal.throwIfAborted()
         resetTimeout()
-        response = await networkFetch(candidate, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.any([context.signal, idle.signal]) })
+        const request=typeof checks.request==='function'?checks.request:networkFetch
+        response = await request(candidate, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.any([context.signal, idle.signal]) })
         if (!response.ok || !response.body) throw new Error(`下载失败 / Download failed: HTTP ${response.status}`)
         stream = createWriteStream(temporary)
         const streamError = new Promise((_, reject) => stream.once('error', reject))
@@ -111,6 +119,7 @@ export class Downloads {
         let received = 0
         for await (const chunk of response.body) {
           resetTimeout()
+          if(checks.size && received+chunk.length>checks.size)throw new Error('文件大小校验失败 / File size mismatch')
           await this.throttle(chunk.length, context.signal)
           context.signal.throwIfAborted()
           if (!stream.write(chunk)) await Promise.race([once(stream, 'drain'), streamError])
@@ -134,7 +143,7 @@ export class Downloads {
         if(!response || response.status>=500)sourceFailed(candidate)
         if (stream && !stream.closed) { const closed=once(stream,'close').catch(()=>{}); stream.destroy(); await closed }
         await fs.rm(temporary, { force: true })
-        if (context.signal.aborted) throw error
+        if (context.signal.aborted || (candidates.length===1 && [401,403,404,451].includes(response?.status))) throw error
         if (attempt < 2) await delay(500 * (attempt + 1), null, { signal: context.signal })
       } finally { clearTimeout(timeout) }
     }

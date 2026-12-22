@@ -40,7 +40,7 @@ test('changed archive and cancellation leave no partial instance or staging file
   await assert.rejects(importArchive(store,file,pack,task()),/已变化/)
   assert.deepEqual(store.data,before);assert.deepEqual(await fs.readdir(path.join(store.root,'imports')),[])
 })
-test('reject case collisions, ambiguous versions, unsupported CurseForge manifest and traversal',async t=>{
+test('reject case collisions, ambiguous versions, malformed CurseForge manifest and traversal',async t=>{
   for(const entries of [
     {'mods/a.jar':'1','mods/A.jar':'2'},
     {'versions/1.20.1/1.20.1.json':vanilla,'versions/1.21.1/1.21.1.json':{...vanilla,id:'1.21.1'}},

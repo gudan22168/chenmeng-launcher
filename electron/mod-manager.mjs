@@ -7,7 +7,7 @@ import {getJSON,USER_AGENT} from './downloads.mjs'
 import {hashFile,inside} from './util.mjs'
 import {modrinth,installed,setInstalled,safeTarget,resolveContent,versions} from './content.mjs'
 
-function metadata(file){
+export function metadata(file){
   try{
     const zip=new AdmZip(file)
     const read=name=>{const e=zip.getEntry(name);return e && e.header.size<1024*1024?e.getData().toString('utf8'):''}

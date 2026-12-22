@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from '
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import os from 'node:os'
+import {appVersion} from './version.mjs'
 import { assertText, playerName, offlineUUID, inside } from './util.mjs'
 
 export const defaultSettings = {
@@ -121,6 +122,6 @@ export class Store {
   }
   snapshot() {
     const {credential,...visible}=this.data
-    return { ...visible, system: { used: Math.round((os.totalmem()-os.freemem())/1048576), memory: Math.floor(os.totalmem() / 1048576), platform: process.platform, arch: process.arch, dataPath: this.root }, appVersion: '0.1.1' }
+    return { ...visible, system: { used: Math.round((os.totalmem()-os.freemem())/1048576), memory: Math.floor(os.totalmem() / 1048576), platform: process.platform, arch: process.arch, dataPath: this.root }, appVersion }
   }
 }

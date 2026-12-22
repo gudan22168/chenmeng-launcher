@@ -7,8 +7,9 @@ import {searchContent,versions,browseContext,packCompatible,installContent,insta
 import {inspectArchive,importArchive} from './archive-import.mjs'
 import {loaderVersions} from './loaders.mjs'
 import {getJSON} from './downloads.mjs'
+import {diagnose} from './diagnostics-core.mjs'
 
-export function registerContent({store,queue,ipcMain,dialog,shell,win,isBusy}){
+export function registerContent({store,queue,ipcMain,dialog,shell,win,isBusy,curseKey}){
   const current=()=>store.instance(store.data.selectedId)
   const idle=()=>{
     if(isBusy() || queue.snapshot().some(j=>['queued','running','cancelling'].includes(j.status)))throw Error('请等待游戏或当前任务结束')
@@ -104,20 +105,64 @@ export function registerContent({store,queue,ipcMain,dialog,shell,win,isBusy}){
     store.save()
   })
   let importing=false
+  const pendingFiles=new Map()
+  ipcMain.handle('curseSessionKey',(_,value)=>{
+    if(value!==undefined){
+      idle()
+      if(typeof value!=='string'||value.length>512||/[^\x21-\x7e]/.test(value))throw Error('CurseForge API Key 格式无效')
+      curseKey=value
+    }
+    return !!curseKey
+  })
+  ipcMain.handle('packManual',async(_,id,index)=>{
+    const job=queue.snapshot().find(j=>j.id===id && j.status==='failed' && j.manualFiles?.length)
+    if(!job)throw Error('此任务没有待补齐的文件')
+    if(Number.isInteger(index)){
+      const page=job.manualFiles[index]?.page
+      if(!page?.startsWith('https://www.curseforge.com/'))throw Error('文件页面无效')
+      return shell.openExternal(page)
+    }
+    idle()
+    const picked=await dialog.showOpenDialog(win,{title:'选择从 CurseForge 下载的文件，可多选',properties:['openFile','multiSelections'],filters:[{name:'模组、资源包或光影',extensions:['jar','zip']}]})
+    if(picked.canceled)return
+    idle()
+    if(!queue.snapshot().some(j=>j.id===id && j.status==='failed'))return
+    pendingFiles.set(id,picked.filePaths)
+    queue.control(id,'resume')
+  })
   async function importFile(file){
     if(importing)throw Error('正在读取或确认整合包，请稍候')
     idle();importing=true
     try{
-      const pack=await inspectArchive(file)
+      let pack
+      try{pack=await inspectArchive(file)}catch(e){
+        const hint=diagnose(e.message)[0]?.hint
+        await dialog.showMessageBox(win,{type:'error',message:'无法读取整合包',detail:e.message+(hint?'\n\n'+hint:''),buttons:['关闭']})
+        return
+      }
+      const cf=pack.type==='curseforge',optional=cf?pack.files.filter(f=>!f.required).length:0
+      const needsFiles=cf && pack.files.length>0
+      const details=cf?'\nCurseForge 清单 · 必选 '+(pack.files.length-optional)+' 个，可选 '+optional+' 个。'+(needsFiles?'\n在线导入会向'+(curseKey?' CurseForge 官方接口':' MCIM 镜像')+'查询项目和文件 ID，按大小与 SHA-1 校验。受限文件可手动补齐。\n本地导入请选已安装同一整合包且含 minecraftinstance.json 的目录。':''):''
       const answer=await dialog.showMessageBox(win,{
         type:'question',message:'导入「'+pack.name+'」？',
-        detail:'Minecraft '+pack.version+' · '+pack.loader+' '+pack.loaderVersion+'。将复制到 .minecraft\\versions 下的独立版本目录，首次启动时检查并补全游戏文件。',
-        ...(pack.type==='mrpack'?{checkboxLabel:'同时安装标为可选的客户端文件',checkboxChecked:false}:{}),
-        buttons:['导入','取消'],defaultId:1,cancelId:1
+        detail:'Minecraft '+pack.version+' · '+pack.loader+' '+pack.loaderVersion+details+'\n将复制到 .minecraft\\versions 下的独立版本目录，首次启动时检查并补全游戏文件。',
+        ...(pack.type==='mrpack'||optional?{checkboxLabel:'同时安装标为可选的客户端文件',checkboxChecked:false}:{}),
+        buttons:needsFiles?[curseKey?'官方接口导入':'使用 MCIM 镜像导入','从本地实例补齐','取消']:['导入','取消'],defaultId:needsFiles?2:1,cancelId:needsFiles?2:1
       })
-      if(answer.response!==0)return
+      let directory
+      if(needsFiles && answer.response===1){
+        const picked=await dialog.showOpenDialog(win,{title:'选择已安装的 CurseForge 实例目录',properties:['openDirectory']})
+        if(picked.canceled)return
+        directory=picked.filePaths[0]
+      }else if(answer.response!==0)return
+      const official=!!curseKey
       idle()
-      return queue.add('导入整合包 · '+pack.name,task=>importArchive(store,file,pack,task,answer.checkboxChecked))
+      return queue.add('导入整合包 · '+pack.name,task=>{
+        const localFiles=pendingFiles.get(task.jobId)
+        pendingFiles.delete(task.jobId)
+        if(needsFiles && !directory && official!==!!curseKey)throw Error('CurseForge 下载源已更改，请重新选择整合包导入')
+        return importArchive(store,file,pack,task,answer.checkboxChecked,{key:curseKey,localFiles,directory})
+      })
     }finally{importing=false}
   }
   ipcMain.handle('packImportFile',(_,file)=>importFile(file))

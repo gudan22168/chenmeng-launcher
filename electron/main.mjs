@@ -16,6 +16,8 @@ import {registerDiagnostics} from './diagnostics.mjs'
 import {registerDirectoryImport} from './directory-import.mjs'
 import {registerJournal} from './journal.mjs'
 const here = path.dirname(fileURLToPath(import.meta.url))
+const curseKey=process.env.CHENMENG_CURSEFORGE_API_KEY?.trim()
+delete process.env.CHENMENG_CURSEFORGE_API_KEY
 app.whenReady().then(async () => {
 globalThis.fetch = net.fetch.bind(net)
 const store = new Store(dataRoot({override:process.env.CHENMENG_DATA_DIR,portable:process.env.PORTABLE_EXECUTABLE_DIR,packaged:app.isPackaged,executable:app.getPath('exe'),project:app.getAppPath()}))
@@ -78,7 +80,7 @@ ipcMain.handle('windowAction', (event, action) => {
   if (action === 'close') target.close()
 })
 let gameStatus = {busy:false,message:''}
-const status = (busy,message) => { gameStatus={busy,message}; if(!win.isDestroyed()) win.webContents.send('game-status',gameStatus) }
+const status = (busy,message,instanceId) => { gameStatus={busy,message,instanceId}; if(!win.isDestroyed()) win.webContents.send('game-status',gameStatus) }
 ipcMain.handle('gameStatus',()=>gameStatus)
 ipcMain.handle('java',async ()=>{
   const id=current()
@@ -172,10 +174,10 @@ ipcMain.handle('versions', async () => {
 const queue = new Downloads(() => store.data.settings, (event, data) => {
   if (event === 'jobs' && !win.isDestroyed()) win.webContents.send('jobs', data)
 })
-registerContent({store,queue,ipcMain,dialog,shell,win,isBusy:()=>gameStatus.busy})
+registerContent({store,queue,ipcMain,dialog,shell,win,isBusy:()=>gameStatus.busy,curseKey})
 registerDirectoryImport({store,queue,ipcMain,dialog,shell,win,isBusy:()=>gameStatus.busy})
 registerJournal({store,ipcMain,shell,dialog,win})
-const aiService=registerDiagnostics({store,ipcMain,dialog,shell,win,safeStorage,app,getStatus:()=>gameStatus.message})
+const aiService=registerDiagnostics({store,ipcMain,dialog,shell,win,safeStorage,app,getStatus:id=>gameStatus.instanceId===id?gameStatus.message:''})
 registerTranslations({store,ipcMain,dialog,shell,win,ai:aiService,isBusy:()=>gameStatus.busy || queue.snapshot().some(j=>['queued','running','cancelling'].includes(j.status))})
 ipcMain.handle('removeInstance',async(_,id)=>{
   const instance=store.instance(id)
@@ -225,10 +227,10 @@ async function ensureInstanceJava(instance, major, startGame) {
 function enqueue(startGame) {
   const instance = store.instance(current())
   if (signingIn || gameStatus.busy) throw Error('请等待当前游戏退出或启动任务结束')
-  if (startGame) status(true,'正在准备 '+instance.name)
+  if (startGame) status(true,'正在准备 '+instance.name,instance.id)
   try {
     return queue.add(instance.name+' · '+instance.version, async task => {
-      if(startGame){delete instance.lastError;status(true,'正在准备 '+instance.name)}
+      if(startGame){delete instance.lastError;status(true,'正在准备 '+instance.name,instance.id)}
       try {
         task.progress(0,'检查版本、依赖库和资源索引')
         const needsJava=startGame || ['forge','neoforge'].includes(instance.loader)
@@ -236,27 +238,28 @@ function enqueue(startGame) {
         task.progress(100,'游戏文件已就绪')
         if (!startGame) return
         await ensureInstanceJava(instance,plan.major,true)
+        const started=Date.now()
         await launch(instance,plan,(code,signal) => {
           instance.lastExit={code,signal:signal||null,time:new Date().toISOString()};try{store.save()}catch{}
           if(!win.isDestroyed() && !win.isVisible()) win.show()
-          status(false,code === 0 ? '游戏已退出' : '游戏异常退出，请查看日志与诊断')
+          status(false,code === 0 ? '游戏已退出' : '游戏异常退出，请查看日志与诊断',instance.id)
           if(code!==0 && !win.isDestroyed())win.webContents.send('diagnostic-ready',instance.id)
         },store.data.settings.gameTitle)
         if(gameStatus.busy && store.data.settings.closeOnLaunch) win.hide()
-        instance.lastPlayed = Date.now()
+        instance.lastPlayed = started
         store.save()
-        if (gameStatus.busy) status(true,'游戏运行中')
+        if (gameStatus.busy) status(true,'游戏运行中',instance.id)
       } catch (error) {
         if (startGame) {
           instance.lastError={message:error.message,time:new Date().toISOString()};try{store.save()}catch{}
-          status(false,'启动失败：'+error.message)
+          status(false,'启动失败：'+error.message,instance.id)
           if(!win.isDestroyed())win.webContents.send('diagnostic-ready',instance.id)
         }
         throw error
       }
     }, instance.id)
   } catch (error) {
-    if (startGame) status(false,error.message)
+    if (startGame) status(false,error.message,instance.id)
     throw error
   }
 }
@@ -269,3 +272,5 @@ app.on('window-all-closed',()=>app.quit())
 
 
 }).catch(error => { dialog.showErrorBox('尘梦启动器', error.message); app.quit() })
+
+

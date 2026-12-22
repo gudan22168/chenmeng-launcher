@@ -16,20 +16,90 @@ export function redact(text,secrets=[]){
     .replace(/\/(?:home|Users)\/[^/\s"']+/g,'[USER_HOME]')
 }
 export const rules=[
-  {id:'java-version',pattern:/UnsupportedClassVersionError|class file version|compiled by a more recent version/i,title:'Java 版本不匹配',hint:'按实例要求选择对应 Java 主版本，再重试启动。不要只根据已安装的 Java 文件夹名判断版本。'},
-  {id:'java-path',pattern:/ClassNotFoundException:\s*[A-Z]:[\\/].*javaw?\.exe|spawn .*java.*ENOENT|无法找到.*Java/i,title:'Java 路径或启动命令异常',hint:'重新自动配置 Java；如果日志把 java.exe 当作主类，请更新启动器并保留该日志。'},
-  {id:'memory',pattern:/OutOfMemoryError|Could not reserve enough space|Native memory allocation.*failed|insufficient memory/i,title:'内存不足或分配失败',hint:'检查系统可用内存。Java 堆不足时适度增加分配；无法预留内存时降低分配并关闭其他程序。'},
-  {id:'dependency',pattern:/requires .*version|Missing.*dependenc|depends on|requires.*which is missing|Incompatible mod set|Mod resolution encountered/i,title:'模组前置或版本要求不满足',hint:'阅读错误中的模组 ID 和版本范围，补齐对应加载器的前置；已内置的依赖需结合 JAR 元数据确认。'},
-  {id:'duplicate',pattern:/DuplicateModsFoundException|Duplicate mod|Found duplicate mods/i,title:'存在重复模组',hint:'检查 mods 中是否有同一模组的多个版本，先备份后只保留目标版本。'},
-  {id:'mixin',pattern:/MixinApplyError|MixinTransformerError|InvalidMixinException|InjectionError|Critical injection failure/i,title:'模组注入失败',hint:'查看首个 Caused by 和关联模组；更新匹配版本，或逐个移除最近新增模组复测。单凭堆栈不能确认责任模组。'},
-  {id:'graphics',pattern:/GLFW error 65542|does not support OpenGL|Failed to create.*GL.*context|Pixel format not accelerated/i,title:'显卡驱动或 OpenGL 支持问题',hint:'核对实际使用的显卡与驱动；更新显卡厂商驱动，并检查是否通过远程桌面运行。'},
-  {id:'native-crash',pattern:/A fatal error has been detected|EXCEPTION_ACCESS_VIOLATION|SIGSEGV|Problematic frame:/i,title:'Java 或本地库崩溃',hint:'结合 hs_err 报告的 Problematic frame、显卡驱动和 Java 版本排查；可能涉及驱动、原生库或内存。'},
-  {id:'missing-class',pattern:/NoClassDefFoundError|ClassNotFoundException|NoSuchMethodError|NoSuchFieldError/i,title:'类库缺失或二进制版本不兼容',hint:'检查前置与模组版本是否配套，必要时重新校验游戏文件。不要仅凭错误类名删除文件。'},
-  {id:'disk',pattern:/No space left on device|ENOSPC|磁盘空间不足|AccessDeniedException|Permission denied|EACCES/i,title:'磁盘空间或文件权限问题',hint:'检查游戏所在磁盘空间、文件占用和目录权限。'},
-  {id:'download',pattern:/checksum mismatch|哈希校验失败|SocketTimeoutException|UnknownHostException|ETIMEDOUT|net::ERR_/i,title:'下载、校验或网络异常',hint:'检查连接、代理和下载源后重试；保留文件校验，不要跳过损坏文件。'}
+  {id:'java-version',pattern:/UnsupportedClassVersionError|class file version \d+|compiled by a more recent version|需要 Java \d+|Unsupported class file major version/i,title:'Java 版本不匹配',hint:'核对实例要求的 Java 主版本，在实例页重新选择 Java。若只有某个模组要求更高版本，先核对该模组的游戏版本。'},
+  {id:'java-path',pattern:/ClassNotFoundException:\s*[A-Z]:[\\/].*javaw?\.exe|spawn .*java.*ENOENT|(?:未找到|无法找到).*Java|Invalid maximum heap size|Unrecognized VM option/i,title:'Java 路径或启动参数异常',hint:'在实例页重新选择可用的 Java，检查路径与启动参数。若日志把 java.exe 当作主类，请保留启动日志。'},
+  {id:'native-memory',pattern:/Could not reserve enough space|Native memory allocation.*failed|insufficient memory|unable to create native thread|outofmemoryerror: (?:direct buffer|metaspace)/i,title:'系统或堆外内存不足',hint:'先关闭占用内存的程序，适当降低游戏最大内存，给系统和原生库预留空间。检查是否使用 64 位 Java。'},
+  {id:'memory',pattern:/OutOfMemoryError|GC overhead limit exceeded/i,title:'Java 内存耗尽',hint:'若出现 Java heap space，先确认系统有剩余内存，再适量增加游戏最大内存。反复出现时检查近期新增的资源包和模组。'},
+  {id:'duplicate',pattern:/DuplicateModsFoundException|Duplicate mod(?:s|\b)|Found duplicate mods|Mod ID: .+ from mod files:/i,title:'存在重复模组',hint:'查看重复的模组 ID 和 JAR 文件名。先备份，再停用多余版本，仅保留适配当前加载器的一份。'},
+  {id:'dependency',pattern:/Missing (?:or unsupported )?(?:mandatory )?dependenc|requires\b.{0,300}(?:which is missing|which is not installed|but only|currently,|is not present|or above of|or later of)|incompatible mod(?:s found| set)|Mod resolution encountered|Mod ID:.*Requested by:.*Expected range:|Failure message:.*requires|^\s*(?:Mod )?[\w.-]+ requires [\w.-]+ \d/i,title:'模组前置缺失或版本不兼容',hint:'按报错给出的模组 ID、版本范围和当前加载器安装前置，或换用兼容的模组版本。'},
+  {id:'wrong-side',pattern:/Attempted to load class .* for invalid dist|Cannot load class .* in environment type|only (?:runs|works) on (?:a )?dedicated server/i,title:'客户端与服务端模组不匹配',hint:'检查错误里的类名和相关模组。客户端应使用匹配的客户端或通用版本，在副本中停用仅服务端可用的模组。'},
+  {id:'config',pattern:/Failed (?:to load|loading|to parse) config(?:uration)?\b|ConfigLoadingException|nightconfig.*ParsingException|MalformedJsonException|JsonSyntaxException|TOML parsing error/i,title:'配置或数据文件解析失败',hint:'根据文件路径和行号检查格式。先备份对应文件，在副本中恢复整合包原配置或让单个模组重新生成配置。'},
+  {id:'archive',pattern:/ZipException|zip END header not found|Invalid CEN header|invalid LOC header|invalid (?:jar|zip)|ADM-ZIP|corrupt jarfile|(?:RAR|压缩包).*损坏|manifest\.json 无法解析/i,title:'压缩包、JAR 或清单无法读取',hint:'核对日志中具体的文件名，重新下载对应版本并检查文件大小。保留原有配置和存档。'},
+  {id:'graphics',pattern:/GLFW error (?:65542|65543|65545)|does not support OpenGL|Failed to create.*GL.*context|Pixel format not accelerated|nvoglv64\.dll|atio6axx\.dll|ig[49]icd64\.dll/i,title:'显卡驱动或 OpenGL 异常',hint:'核对实际使用的显卡与驱动。先停用光影并切换独显复测，再检查显卡厂商驱动和远程桌面环境。'},
+  {id:'mixin',pattern:/MixinApplyError|MixinTransformerError|InvalidMixinException|InjectionError|Critical injection failure|Mixin .* (?:failed|FAILED during)|Mixin apply for mod .* failed/i,title:'模组注入失败',hint:'查看出错的 mixin 配置、目标类和模组 ID。核对对应模组及其依赖的版本，在实例副本中逐项停用复测。'},
+  {id:'native-crash',pattern:/A fatal error has been detected|EXCEPTION_ACCESS_VIOLATION|SIGSEGV|Problematic frame:/i,title:'Java 或本地库崩溃',hint:'查看 hs_err 中 Problematic frame 后的库名，结合 Java 版本和显卡驱动排查。'},
+  {id:'missing-class',pattern:/NoClassDefFoundError|ClassNotFoundException|NoSuchMethodError|NoSuchFieldError|AbstractMethodError|IncompatibleClassChangeError/i,title:'类库缺失或二进制版本不兼容',hint:'先核对异常里的类或方法属于哪个模组，确认前置、模组和加载器版本配套，再检查游戏文件。'},
+  {id:'disk',pattern:/No space left on device|\bENOSPC\b|磁盘空间不足|AccessDeniedException|Permission denied|\b(?:EACCES|EPERM|EBUSY)\b|另一个程序正在使用/i,title:'磁盘空间、文件占用或权限异常',hint:'检查游戏盘和临时目录剩余空间，关闭占用文件的进程，确认当前用户对目标文件夹有写权限。'},
+  {id:'integrity',pattern:/checksum mismatch|size mismatch|(?:哈希|大小|长度|散列|SHA-?1).*校验失败|文件长度不一致/i,title:'文件校验失败',hint:'检查错误中的文件名和下载来源。重新下载相同版本，保留校验以免损坏的文件进入实例。'},
+  {id:'access',pattern:/HTTP (?:401|403|451)\b/i,title:'下载或接口访问受限',hint:'确认服务授权或文件分发权限。若列出了手动下载项，请在作者页面下载指定文件后选择文件并重试。'},
+  {id:'rate',pattern:/HTTP 429\b|Too Many Requests/i,title:'服务请求过于频繁',hint:'暂停一段时间，降低下载并发后重试。'},
+  {id:'unavailable',pattern:/HTTP 404\b|CurseForge 没有返回指定版本/i,title:'找不到指定文件或版本',hint:'核对项目 ID、文件 ID 和发布状态。镜像可能暂未同步，稍后重试，避免随意替换为最新版。'},
+  {id:'download',pattern:/SocketTimeoutException|UnknownHostException|ConnectException|ETIMEDOUT|net::ERR_|ENOTFOUND|ECONNRESET|fetch failed|timed out|连接超时|请求超时|网络访问被拒绝|HTTP 5\d\d|SSLHandshakeException|PKIX path building failed/i,title:'网络、证书或下载源异常',hint:'检查网络、代理、系统时间和服务状态，稍后重试。游戏本体和加载器可在设置中切换下载源。'},
+  {id:'curseforge',pattern:/CurseForge (?:清单|加载器|文件路径|项目与文件|暂不支持|返回了未知|文件缺少)|不支持此 CurseForge/i,title:'CurseForge 清单校验未通过',hint:'请使用作者导出的原始客户端整合包，核对清单版本、主加载器和文件 ID，避免混装多个版本。'}
 ]
+function dependencyHint(lines){
+  const descriptions=new Set()
+  for(const line of lines){
+    const forge=line.match(/Mod ID:\s*['"]?([\w.-]+)['"]?,\s*Requested by:\s*['"]?([\w.-]+)['"]?,\s*Expected range:\s*['"]?(.+?)['"]?,\s*Actual version:\s*['"]?([^'"]+)/i)
+    const fabric=line.match(/Mod ['"]([^'"]+)['"] \(([\w.-]+)\).*? requires (.+?) of (?:mod )?['"]?([^'",(]+)['"]?(?: \(([\w.-]+)\))?, (?:which is missing|but only)/i)
+    if(forge)descriptions.add(forge[2]+' 需要 '+forge[1]+' '+forge[3]+'，当前'+(/missing/i.test(forge[4])?'未安装':'版本为 '+forge[4]))
+    else if(fabric)descriptions.add(fabric[2]+' 需要 '+(fabric[5]||fabric[4])+'（'+fabric[3]+'）')
+    if(descriptions.size===4)break
+  }
+  return [...descriptions].join('。')
+}
+function exceptionDetails(lines){
+  const errors=[],suspects=[]
+  let section=false
+  for(const [i,line] of lines.entries()){
+    if(/^\s*Suspected Mods?:/i.test(line))section=true
+    if(section){
+      if(/^\s*(?:Stacktrace:|-- )/.test(line))section=false
+      const mod=line.match(/^\s*(.{1,100}) \(([\w.-]+)\), Version:\s*(\S+)/i)
+      if(mod && suspects.length<4 && !suspects.includes(mod[2]+' '+mod[3]))suspects.push(mod[2]+' '+mod[3])
+    }
+    if(/^\s*(?:Caused by:|(?:Exception in thread ".+?" )?(?:[\w$]+\.)+[\w$]+(?:Exception|Error)\b)/.test(line))errors.push(i)
+  }
+  const cause=errors.filter(i=>lines[i].includes('Caused by:')).at(-1)??(lines.some(l=>l.startsWith('Description:'))?errors[0]:errors.at(-1))
+  if(cause===undefined)return
+  const frames=lines.slice(cause+1,cause+32).filter(line=>/^\s*at /.test(line))
+  const frame=frames.find(l=>/\.jar(?:%23|[!:#\]])/.test(l) && !/minecraft@|minecraft\.client|java\.base|\/forge@|mixin\.|modlauncher|~\[client-|~\[forge-/i.test(l))||frames[0]
+  const evidence=[lines.find(l=>l.startsWith('Description:')),lines[cause],frame].filter(Boolean).map(line=>line.trim().slice(0,400))
+  const jar=frame?.match(/(?:~?\[|\/)([^\[/\\]+?\.jar)(?:%23|[!:#\]])/i)?.[1]
+  let file=jar
+  try{if(jar)file=decodeURIComponent(jar)}catch{}
+  let hint=suspects.length?'报告列出的关联模组有 '+suspects.join('、')+'。':''
+  if(file)hint+='异常栈涉及 '+file+'。'
+  hint+=suspects.length||file?'先在实例副本中核对相关模组的版本和依赖，再逐项停用复测。仅凭调用栈无法确定责任模组。':'从最底层异常及其后的调用位置开始排查，保留复现步骤和崩溃报告。'
+  return {id:'exception',title:lines[cause].includes('Caused by:')?'异常链的底层原因':'异常与调用位置',hint,evidence}
+}
+
 export function diagnose(text){
-  return rules.filter(r=>r.pattern.test(text)).map(({pattern,...rule})=>({...rule,evidence:text.split(/\r?\n/).filter(line=>pattern.test(line)).slice(0,3).map(line=>line.slice(0,400))}))
+  const lines=String(text||'').split(/\r?\n/).map(l=>l.slice(0,3000)).filter(l=>l.trim()&&!/\b(?:WARN|DEBUG|TRACE)\b.*(?:Error loading class|ClassNotFoundException|could not be read|@Mixin target)/i.test(l))
+  const results=[]
+  for(const {pattern,...rule} of rules){
+    const matches=lines.filter(l=>pattern.test(l))
+    if(!matches.length)continue
+    if(rule.id==='memory'&&results.some(r=>r.id==='native-memory')&&!matches.some(l=>/heap space|GC overhead/i.test(l)))continue
+    if(rule.id==='dependency'){
+      const hint=dependencyHint(matches)
+      if(hint)rule.hint=hint+'。'+rule.hint
+    }
+    if(rule.id==='java-version'){
+      const numbers=matches.join(' ').matchAll(/class file (?:major )?versions? (?:up to )?(\d+)(?:\.0)?/gi)
+      const versions=[...new Set([...numbers].map(m=>Number(m[1])-44).filter(n=>n>=8&&n<100))]
+      if(versions.length)rule.hint='类文件对应 Java '+versions[0]+(versions[1]?'，当前运行时最高支持 Java '+versions[1]:'')+'。'+rule.hint
+    }
+    const evidence=[...new Set(matches.map(l=>l.trim().slice(0,400)))].slice(0,3)
+    if(rule.id==='native-crash'){
+      const at=lines.findIndex(l=>/Problematic frame:/i.test(l))
+      if(at>=0&&lines[at+1])evidence.unshift(lines[at+1].slice(0,400))
+    }
+    results.push({...rule,evidence})
+  }
+  const detail=exceptionDetails(lines)
+  if(detail)results.push(detail)
+  return results
 }
 export function compactLog(text,maxChars=18000){
   const lines=String(text).split(/\r?\n/),chosen=new Set()

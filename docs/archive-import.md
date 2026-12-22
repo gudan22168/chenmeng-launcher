@@ -2,7 +2,18 @@
 
 在实例页或内容工坊选择“导入 ZIP / RAR / .mrpack”，也可以把一个文件拖到窗口任意位置。确认后在下载页查看进度。
 
-支持 Modrinth .mrpack（也可使用包含 modrinth.index.json 的 ZIP），以及包含 versions/<版本>/<版本>.json 的完整游戏目录 ZIP / RAR；允许外层套文件夹，支持独立版本目录和共享游戏目录，识别原版、Fabric、Forge、NeoForge。多个独立版本需分别打包或通过本地目录导入选择。CurseForge 仅清单包、Quilt、旧启动格式、加密 RAR、分卷 RAR 与 7z 尚不支持。
+支持 Modrinth .mrpack（也可使用包含 modrinth.index.json 的 ZIP），以及包含 versions/<版本>/<版本>.json 的完整游戏目录 ZIP / RAR；允许外层套文件夹，支持独立版本目录和共享游戏目录，识别原版、Fabric、Forge、NeoForge。多个独立版本需分别打包或通过本地目录导入选择。暂不支持 Quilt、旧启动格式、加密 RAR、分卷 RAR 与 7z。
+
+## CurseForge 清单包
+
+从「实例」或「内容工坊」选择原始 ZIP / RAR，无需解压。根目录或一层外包装目录中需要有 `manifest.json`，支持 `minecraftModpack` 第 1 版的原版、Forge、NeoForge 和 Fabric 客户端。确认框列出游戏、加载器版本和必选、可选数量。可选项默认不导入。
+
+- 在线导入默认可选 [MCIM 镜像](https://www.mcimirror.top/guide/platform/curseforge)。确认后才会分批查询项目和文件 ID，无需上传整个压缩包。如果持有自己的 CurseForge 开发者密钥，可在「设置」中填入或通过环境变量 `CHENMENG_CURSEFORGE_API_KEY` 提供，改用官方接口。设置页输入的密钥仅在本次运行有效。
+- 选择「从本地实例补齐」后，指定含 `minecraftinstance.json` 的同版本 CurseForge 客户端实例目录。启动器根据已安装列表核对 ID、文件名、大小和 SHA-1，仅从该目录下的模组、资源包和光影目录读取文件。
+- 若项目限制自动下载，在「下载」页按「打开文件页」取得指定版本，点「选择文件并重试」一次选中多个 JAR 或 ZIP。文件按内容匹配，已验证文件可从 `.minecraft/cache/curseforge` 复用。镜像尚未收录或文件已下架时会报告具体 ID。不会自动换成最新版。
+- 导入清单指向的模组、资源包、光影及覆盖目录中的配置、脚本和附带文件。请只导入可信来源。清单最多 5,000 项，所选文件合计最多 16 GiB，单项最多 2 GiB。导入完成后首次启动仍需准备游戏和加载器。
+
+## 目录与安全检查
 
 读取和解压在后台线程进行。导入保留模组、配置、存档、资源包、光影等游玩文件，游戏本体、资源和加载器在首次启动时检查并补全。不会使用包中启动器账户、Java 路径或自定义启动参数。下载失败或取消不留下新实例，可重试。
 
