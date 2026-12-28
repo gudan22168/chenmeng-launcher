@@ -12,6 +12,8 @@ const compact=ref(false)
 try{compact.value=localStorage.getItem('chenmeng.mods.compact')==='true'}catch{}
 watch(compact,value=>{try{localStorage.setItem('chenmeng.mods.compact',String(value))}catch{}})
 const planDialog=ref(null),planError=ref('')
+let repairMissing=false
+function planMessage(e){return String(e.message||e).replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/,'')}
 function closePlan(){planDialog.value?.close()}
 const storageKey='chenmeng.mods.draft.'+props.instance.id
 try{const saved=JSON.parse(sessionStorage.getItem(storageKey)||'null');if(saved){pending.value=saved.pending||[];removed.value=saved.removed||[]}}catch{}
@@ -39,15 +41,16 @@ function stage(hit,id){
 function drag(event,hit){const id=picked.value[hit.project_id];if(!id||!canAdd.value||props.busy){event.preventDefault();return}event.dataTransfer.setData('application/x-chenmeng-mod',JSON.stringify({projectId:hit.project_id,versionId:id}));event.dataTransfer.effectAllowed='copy'}
 function drop(event){dragOver.value=false;try{const d=JSON.parse(event.dataTransfer.getData('application/x-chenmeng-mod'));const hit=online.value.find(h=>h.project_id===d.projectId);if(hit&&options.value[d.projectId]?.some(v=>v.id===d.versionId))stage(hit,d.versionId)}catch{}}
 function remove(row){removed.value=removed.value.includes(row.path)?removed.value.filter(p=>p!==row.path):[...removed.value,row.path];pending.value=pending.value.filter(p=>p.projectId!==row.projectId)}
-async function plan(dependencyMode='resolve'){
+async function plan(dependencyMode='resolve',repair=false){
+  repairMissing=repair
   preview.value=null;planError.value=''
   await nextTick()
   if(!planDialog.value.open)planDialog.value.showModal()
   try{
-    const result=await api.modsPlan(props.instance.id,{versions:pending.value.map(r=>r.versionId),remove:[...removed.value],snapshot:snapshot.value,dependencyMode})
+    const result=await api.modsPlan(props.instance.id,{versions:pending.value.map(r=>r.versionId),remove:[...removed.value],snapshot:snapshot.value,dependencyMode,repairMissing})
     if(!result?.token || !Array.isArray(result.changes) || !Array.isArray(result.remove))throw Error('检查结果无效，请重试')
     preview.value=result
-  }catch(e){planError.value=e.message || String(e)}
+  }catch(e){planError.value=planMessage(e)}
 }
 async function apply(){
   if(!preview.value)return
@@ -56,7 +59,7 @@ async function apply(){
     const id=await api.modsApply(props.instance.id,preview.value.token)
     if(!id)throw Error('未能创建下载任务，请重新检查')
     pending.value=[];removed.value=[];sessionStorage.removeItem(storageKey);closePlan();emit('task',id)
-  }catch(e){planError.value=e.message || String(e);preview.value=null}
+  }catch(e){planError.value=planMessage(e);preview.value=null}
 }
 
 function selectVisibleOnline(){selectedOnline.value=online.value.map(r=>r.project_id)}
@@ -106,7 +109,7 @@ onMounted(()=>act(()=>refresh()))
 <p class="hint">左侧选择版本后拖到右侧，或点击“加入”。编辑期间不下载；点击右侧底部“检查并下载”，确认清单后才执行。离开页面会保留本次会话的草稿。</p>
 <p v-if="!canAdd" class="hint">当前筛选仅供浏览。添加模组需选择与实例相同的 {{instance.version}} / {{instance.loader}}；原版实例请先安装加载器。</p>
 <p v-if="error" role="alert">{{error}}</p><p v-if="warning" role="status">{{warning}}</p><p v-if="loading">正在读取或检查…</p>
-<div v-if="dependencyPrompt" class="plan-panel">检查发现缺少已声明的前置，是否生成补齐清单？<button :disabled="loading||busy" @click="dependencyPrompt=false;act(()=>plan())">检查并补齐前置</button><button @click="dependencyPrompt=false">暂不补齐</button></div>
+<div v-if="dependencyPrompt" class="plan-panel">检查发现缺少已声明的前置，是否生成补齐清单？<button :disabled="loading||busy" @click="dependencyPrompt=false;act(()=>plan('resolve',true))">检查并补齐前置</button><button @click="dependencyPrompt=false">暂不补齐</button></div>
 <div class="mod-columns">
 <section class="mod-pane"><header><strong>网上模组</strong><small>已隐藏右侧已识别的项目</small></header>
 <div v-if="batchOpen" class="batch-toolbar"><button :disabled="loading||busy" @click="selectVisibleOnline">选择本页</button><button :disabled="loading||busy" @click="selectedOnline=[]">清空选择</button><button :disabled="loading||busy||!canAdd||!selectedOnline.length" @click="act(bulkAdd)">批量加入（{{selectedOnline.length}}）</button><small>使用各项目已选版本；未选时使用版本列表首项。</small></div><div class="mod-scroll">
@@ -138,9 +141,13 @@ onMounted(()=>act(()=>refresh()))
 <Teleport to="body"><dialog ref="planDialog" class="mod-confirm" aria-labelledby="mod-confirm-title" @cancel.prevent="!loading && closePlan()">
 <h3 id="mod-confirm-title">确认模组更改</h3>
 <p v-if="loading" role="status">{{preview?'正在创建下载任务…':'正在检查版本和必需前置，请稍候…'}}</p>
-<p v-if="planError" role="alert" class="plan-error">{{planError}}</p>
+<p v-if="planError" role="alert" class="plan-error">{{planError.replace('[DEPENDENCY_VERSION] ','')}}</p>
+<template v-if="planError.includes('[DEPENDENCY_VERSION]') && pending.length">
+  <p>如果你已确认本地版本可用，可以保留它并继续检查其余前置。版本差异可能导致游戏无法启动。</p>
+  <button :disabled="loading||busy" @click="act(()=>plan('prefer-installed'))">保留本地前置，继续检查</button>
+</template>
 <section v-if="preview" class="plan-panel"><p v-if="!preview.changes.length&&!preview.remove.length">没有需要应用的更改，已识别模组的必需前置齐全。</p><p v-for="r in preview.changes" :key="r.projectId">{{r.action}} · {{r.title}} {{r.from? r.from+' → ':''}}{{r.versionNumber||r.versionId}} <strong v-if="r.automatic">（前置补全）</strong></p><p v-for="p in preview.remove" :key="p">备份并移出 · {{p}}</p><p v-for="w in preview.warnings" :key="w">{{w}}</p><small>校验版本、加载器和已声明的依赖关系，不保证所有模组能共同运行。运行时冲突需结合日志手动排查。</small><button class="apply-button" :disabled="loading||busy||(!preview.changes.length&&!preview.remove.length)" @click="act(apply)">确认下载并应用更改</button></section>
-<button v-if="planError" :disabled="loading||busy" @click="act(()=>plan())">重新检查</button>
+<button v-if="planError" :disabled="loading||busy" @click="act(()=>plan('resolve',repairMissing))">重新检查</button>
 <button v-if="planError.includes('[DEPENDENCY_UNRESOLVED]') && pending.length" :disabled="loading||busy" @click="act(()=>plan('selected-only'))">忽略前置，生成仅下载所选模组的清单</button>
 <small v-if="planError.includes('[DEPENDENCY_UNRESOLVED]')">适用于前置已内置或准备手动安装的情况。仍需在下一步确认下载。</small>
 <button :disabled="loading" @click="closePlan">返回编辑</button>

@@ -201,7 +201,8 @@ ipcMain.handle('retryJob',(_,id)=>{
   queue.control(id,'resume')
 })
 async function ensureInstanceJava(instance, major, startGame) {
-  if (instance.javaPath && await checkJava(instance.javaPath, major)) return
+  const configured=instance.javaPath
+  if (configured && await checkJava(configured, major)) return configured
   const response = await dialog.showMessageBox(win, {
     type:'question',
     message:instance.javaPath ? '当前 Java 无法使用或版本不匹配' : '此实例尚未配置 Java',
@@ -223,6 +224,7 @@ async function ensureInstanceJava(instance, major, startGame) {
   }
   store.update(instance.id,{javaPath:java})
   instance.javaPath=java
+  return java
 }
 function enqueue(startGame) {
   const instance = store.instance(current())
@@ -232,12 +234,12 @@ function enqueue(startGame) {
     return queue.add(instance.name+' · '+instance.version, async task => {
       if(startGame){delete instance.lastError;status(true,'正在准备 '+instance.name,instance.id)}
       try {
-        task.progress(0,'检查版本、依赖库和资源索引')
+        task.progress(0,startGame?'准备启动账号':'检查版本、依赖库和资源索引')
         const needsJava=startGame || ['forge','neoforge'].includes(instance.loader)
-        const plan = await prepare(store,instance,{...task,ensureJava:needsJava ? major=>ensureInstanceJava(instance,major,startGame) : undefined},startGame ? await launchAccount() : store.data.account)
-        task.progress(100,'游戏文件已就绪')
+        const plan = await prepare(store,instance,{...task,quick:startGame,ensureJava:needsJava ? major=>ensureInstanceJava(instance,major,startGame) : undefined},startGame ? await launchAccount() : store.data.account)
+        task.signal.throwIfAborted()
+        task.progress(100,startGame?'文件已就绪，正在启动 Java':'游戏文件已就绪')
         if (!startGame) return
-        await ensureInstanceJava(instance,plan.major,true)
         const started=Date.now()
         await launch(instance,plan,(code,signal) => {
           instance.lastExit={code,signal:signal||null,time:new Date().toISOString()};try{store.save()}catch{}

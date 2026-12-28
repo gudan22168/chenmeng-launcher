@@ -45,6 +45,14 @@ try{
  assert(document.querySelector('dialog [role=alert]').textContent.includes('[DEPENDENCY_UNRESOLVED] 缺少前置'))
  assert.equal(calls.filter(c=>c[0]==='apply').length,0)
  assert(root.querySelector('.pending'),'failed checks preserve staged changes')
+ const originalPlan=window.launcher.modsPlan
+ window.launcher.modsPlan=async()=>{throw Error("Error invoking remote method 'modsPlan': Error: [DEPENDENCY_VERSION] Iris 要求 Sodium 1，本地已有 Sodium 2")}
+ button('重新检查').click();await flush()
+ assert.equal(document.querySelector('dialog [role=alert]').textContent,'Iris 要求 Sodium 1，本地已有 Sodium 2')
+ window.launcher.modsPlan=async(id,input)=>{calls.push(['plan',input]);throw Error('[DEPENDENCY_UNRESOLVED] 缺少前置')}
+ button('保留本地前置，继续检查').click();await flush()
+ assert.equal(calls.filter(c=>c[0]==='plan').at(-1)[1].dependencyMode,'prefer-installed')
+ window.launcher.modsPlan=originalPlan
  button('忽略前置，生成仅下载所选模组的清单').click();await flush()
  assert.equal(calls.filter(c=>c[0]==='plan').at(-1)[1].dependencyMode,'selected-only')
  assert(root.querySelectorAll('.mod-pane')[1].textContent.includes('Required API'))

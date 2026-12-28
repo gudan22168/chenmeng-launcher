@@ -60,52 +60,71 @@ export function downloadURL(url){
   if(!['cdn.modrinth.com','github.com','raw.githubusercontent.com','gitlab.com','mediafilez.forgecdn.net','edge.forgecdn.net'].includes(parsed.hostname))throw Error('整合包包含不支持的下载域名：'+parsed.hostname)
   return parsed.href
 }
-export async function resolveContent(instance,versionId,existing=[],{pins=new Map(),dependencyMode='resolve'}={}){
-  const result=new Map(), visiting=new Set(), incompatible=[]
-  async function visit(id){
-    if(visiting.has(id))return
-    visiting.add(id)
-    const version=await getJSON(modrinth+'/version/'+encodeURIComponent(id))
-    const project=await getJSON(modrinth+'/project/'+version.project_id)
+export function matchesDependency(dep,row){
+  return !row.disabled && (dep.version_id ? row.versionId===dep.version_id : !!dep.project_id && row.projectId===dep.project_id)
+}
+export async function resolveContent(instance,versionId,existing=[],{
+  dependencyMode='resolve',selected=[],retained=[],repair=[],warnings=[]
+}={}){
+  const result=new Map(),incompatible=[],loose=[]
+  const known=new Map(selected.map(v=>[v.id,v]))
+  const label=r=>r.title+' '+(r.localVersion||r.versionNumber||r.versionId)
+  const link=(parent,row)=>{if(parent && !parent.dependencies.includes(row.projectId))parent.dependencies.push(row.projectId)}
+  async function visit(id,parent){
+    const local=retained.find(r=>r.versionId===id)
+    if(local){link(parent,local);return}
+    const version=known.get(id)||await getJSON(modrinth+'/version/'+encodeURIComponent(id))
+    known.set(id,version)
+    const projectId=version.project_id
+    const conflict=result.get(projectId)||retained.find(r=>r.projectId===projectId)
+    if(conflict){
+      if(conflict.versionId!==version.id){
+        const detail=(parent?label(parent)+' 要求 ':'所选版本为 ')+conflict.title+' '+(version.version_number||id)+'，'+(result.has(projectId)?'清单中已有 ':'本地已有 ')+label(conflict)
+        if(result.has(projectId))throw Error('依赖要求冲突：'+detail+'。请调整所选版本。')
+        if(dependencyMode!=='prefer-installed')throw Error('[DEPENDENCY_VERSION] '+detail+'。请核对前置版本。')
+        warnings.push(detail+'。将保留本地版本，可能影响运行。')
+      }
+      link(parent,conflict)
+      return
+    }
+    const project=await getJSON(modrinth+'/project/'+projectId)
     const type=project.project_type
     if(!contentFolders[type] || !compatible(version,instance,type))throw Error(project.title+' 没有匹配当前游戏版本和加载器的文件')
-    const conflict=result.get(version.project_id)
-    if(conflict && conflict.versionId!==version.id)throw Error('依赖要求冲突：'+project.title)
-    const old=existing.find(e=>e.projectId===version.project_id)
+    const old=existing.find(e=>e.projectId===projectId)
     if(old && old.versionId!==version.id)throw Error(project.title+' 已安装其他版本，请先在已安装列表移除')
     const file=version.files.find(f=>f.primary) || version.files[0]
     if(!file?.hashes?.sha512)throw Error('内容缺少完整性校验')
     const relative=contentFolders[type]+'/'+file.filename
     inside('/validation',relative)
-    const record={projectId:version.project_id,versionId:version.id,title:project.title,versionNumber:version.version_number,icon_url:project.icon_url,type,path:relative,hashes:file.hashes,size:file.size,url:downloadURL(file.url),dependencies:[]}
-    result.set(version.project_id,record)
+    const record={projectId,versionId:version.id,title:project.title,versionNumber:version.version_number,icon_url:project.icon_url,type,path:relative,hashes:file.hashes,size:file.size,url:downloadURL(file.url),dependencies:[]}
+    result.set(projectId,record)
+    link(parent,record)
     for(const dep of version.dependencies || []){
-      if(dep.dependency_type==='incompatible'){
-        incompatible.push(dep)
-        if(existing.some(e=>dep.version_id?e.versionId===dep.version_id:e.projectId===dep.project_id) || [...result.values()].some(e=>dep.version_id?e.versionId===dep.version_id:e.projectId===dep.project_id))throw Error(project.title+' 与已安装或待安装内容不兼容')
-        continue
-      }
-      if(dep.dependency_type!=='required')continue
-      if(dependencyMode==='selected-only')continue
-      let depId=dep.version_id
-      let depTitle=dep.project_id || dep.file_name || '未知前置'
-      if(!depId && dep.project_id)depId=pins.get(dep.project_id)
-      if(!depId){
-        if(!dep.project_id)throw Error('[DEPENDENCY_UNRESOLVED] 请手动安装外部依赖：'+(dep.file_name||project.title))
-        const p=await getJSON(modrinth+'/project/'+dep.project_id)
-        depTitle=p.title || dep.project_id
-        const choices=await versions(dep.project_id,instance,p.project_type)
-        depId=choices[0]?.id
-      }
-      if(!depId)throw Error('[DEPENDENCY_UNRESOLVED] '+project.title+' '+version.version_number+' 需要前置「'+depTitle+'」，但 Modrinth 未返回适用于 Minecraft '+instance.version+' / '+instance.loader+' 的版本。请调整该模组版本或检查前置项目支持的版本。')
-      await visit(depId)
-      const resolved=[...result.values()].find(r=>r.versionId===depId)
-      if(resolved)record.dependencies.push(resolved.projectId)
+      if(dep.dependency_type==='incompatible')incompatible.push([record,dep])
+      if(dep.dependency_type==='required' && dependencyMode!=='selected-only')await requireDependency(record,dep)
     }
   }
+  async function requireDependency(parent,dep){
+    if(dep.version_id)return visit(dep.version_id,parent)
+    if(!dep.project_id)throw Error('[DEPENDENCY_UNRESOLVED] 请手动安装外部依赖：'+(dep.file_name||parent.title))
+    loose.push([parent,dep.project_id])
+  }
+  // Resolve explicit versions before choosing a default for a project-only requirement.
   for(const id of Array.isArray(versionId)?versionId:[versionId])await visit(id)
-  const all=[...existing,...result.values()]
-  if(incompatible.some(dep=>all.some(e=>dep.version_id?e.versionId===dep.version_id:e.projectId===dep.project_id)))throw Error('内容之间存在不兼容声明，请调整选择')
+  for(const [parent,dep] of repair)await requireDependency({...parent,dependencies:[]},dep)
+  for(const [parent,projectId] of loose){
+    const chosen=result.get(projectId)||retained.find(r=>r.projectId===projectId)
+    if(chosen){link(parent,chosen);continue}
+    const p=await getJSON(modrinth+'/project/'+projectId)
+    const choices=await versions(projectId,instance,p.project_type)
+    if(!choices[0]?.id)throw Error('[DEPENDENCY_UNRESOLVED] '+label(parent)+' 需要前置「'+(p.title||projectId)+'」，但 Modrinth 未返回适用于 Minecraft '+instance.version+' / '+instance.loader+' 的版本。请调整该模组版本或检查前置项目支持的版本。')
+    await visit(choices[0].id,parent)
+  }
+  const all=[...existing,...retained,...result.values()]
+  for(const [parent,dep] of incompatible){
+    const hit=all.find(r=>matchesDependency(dep,r))
+    if(hit)throw Error(label(parent)+' 与 '+label(hit)+' 明确声明不兼容，请调整选择。')
+  }
   return [...result.values()]
 }
 export async function installContent(store,instance,versionId,task){
